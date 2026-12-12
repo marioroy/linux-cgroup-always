@@ -226,33 +226,6 @@ $ cgterm_reset
 # cpuset.mems      0 or 0-N
 ```
 
-## Uninstall
-
-Run the uninstall script to undo the system-level changes. Separately,
-remove the entry from your shell's function folder or startup script.
-
-```text
-$ ./cgconfig.uninstall 
-
-Removing pool of cgroup entries from /etc/cgconfig.conf
-group user.slice/user-ID.slice/term-0 {
-        perm {
-                admin {
-                        uid = [USER];
-                        gid = [USER];
-                }
-                task {
-                        tuid = [USER];
-                        tgid = [USER];
-                }
-        }
-}
-...
-Disabling and removing set-owner-cgroup-procs-ID.service
-Removed '/etc/systemd/system/sysinit.target.wants/set-owner...
-Please reboot the machine for the changes to take effect
-```
-
 ## Ghostty
 
 Ghostty can isolate each terminal surface directly with the
