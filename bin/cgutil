@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+#
+# Copy a desktop application's .desktop file to ~/.local/share/applications/
+# and wrap its Exec= lines with cgrun for cgroup resource isolation.
+#
+# Author: https://github.com/marioroy/linux-cgroup-always
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+set -e
+
+usage() {
+    local B="" R=""
+    if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
+        B=$(tput bold 2>/dev/null || true)
+        R=$(tput sgr0 2>/dev/null || true)
+    fi
+
+    cat <<EOF
+${B}NAME${R}
+    ${0##*/} - wrap desktop application launchers with cgrun
+
+${B}SYNOPSIS${R}
+    ${B}${0##*/}${R} [cgrun-options] <app-id[.desktop]|/path/to/app-id.desktop>
+    ${B}${0##*/}${R} --search <pattern>
+    ${B}${0##*/}${R} --remove <app-id[.desktop]>
+    ${B}${0##*/}${R} --list
+
+${B}DESCRIPTION${R}
+    Copies a system or Flatpak .desktop entry into ~/.local/share/applications/,
+    sets DBusActivatable=false, and prefixes all Exec= lines with cgrun.
+    When invoked without tuning options, the application is isolated in its
+    own cgroup scope with default system weights and full CPU access.
+
+${B}OPTIONS${R}
+    ${B}--nice${R} <N>
+        Set cgroup nice priority (-20..19)
+
+    ${B}--weight${R} <1..10000>
+        Set cgroup CPU and I/O weight (1..10000)
+
+    ${B}--quota${R} <1..100>
+        Cap maximum CPU bandwidth as a percentage (1..100)
+
+    ${B}--cpus${R} <list|range|stride|preset>
+        Restrict execution to given CPUs and export WINE_CPU_TOPOLOGY in the
+        exact specified order. Accepts comma-separated CPUs, ranges (start-end),
+        strides (start-end:step, e.g., 0-10:3 -> 0,3,6,9) and ten presets.
+        Presets: performance, powersave, ccd1..ccd4, list1..list4
+        (reads from environment variable CGTERM_<PRESET>_CPUS)
+
+    ${B}--memnodes${R} <list>
+        Restrict memory allocation to specified NUMA nodes (e.g., 0-1)
+
+    ${B}-s, --search${R} <pattern>
+        Search system and Flatpak .desktop entries by filename or app name
+
+    ${B}-r, --remove${R} <app-id[.desktop]>
+        Remove the local .desktop override from ~/.local/share/applications/
+
+    ${B}-l, --list${R}
+        List .desktop entries currently wrapped with cgrun
+
+    ${B}-h, --help${R}
+        Show this help text and exit
+
+${B}EXAMPLES${R}
+    ${0##*/} firefox
+        Wrap Firefox with default cgroup isolation
+
+    ${0##*/} --nice 10 --quota 75 --cpus 0-15 code
+        Wrap VS Code with custom nice priority, CPU cap, and CPU affinity
+
+    ${0##*/} --cpus 0-5,24-29,12-17,36-41 steam
+        Pin Steam to specific CCDs and export WINE_CPU_TOPOLOGY
+
+    ${0##*/} --list
+        Show all wrapped desktop entries
+
+    ${0##*/} --search handbrake
+        Find the .desktop filename for an installed application
+
+    ${0##*/} --remove firefox
+        Revert Firefox back to the system .desktop entry
+
+EOF
+}
+
+die() {
+    echo "error: $*" >&2
+    echo "Try '${0##*/} --help' for more information." >&2
+    exit 1
+}
+
+local_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+cgrun_opts=()
+action="install"
+target=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --nice)
+            [[ -z "$2" || ( "$2" == -* && ! "$2" =~ ^-[0-9]+$ ) ]] && die "option '$1' requires an argument"
+            cgrun_opts+=("$1" "$2")
+            shift 2
+            ;;
+        --weight|--quota|--cpus|--memnodes)
+            [[ -z "$2" || "$2" == -* ]] && die "option '$1' requires an argument"
+            cgrun_opts+=("$1" "$2")
+            shift 2
+            ;;
+        --search|-s)
+            [[ -z "$2" || "$2" == -* ]] && die "option '$1' requires a search pattern"
+            action="search"
+            target="$2"
+            shift 2
+            ;;
+        --remove|-r)
+            [[ -z "$2" || "$2" == -* ]] && die "option '$1' requires a desktop ID or .desktop file"
+            action="remove"
+            target="$2"
+            shift 2
+            ;;
+        --list|-l)
+            action="list"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -*)
+            die "unknown option: $1"
+            ;;
+        *)
+            target="$1"
+            shift
+            ;;
+    esac
+done
+
+if [[ "$action" == "list" ]]; then
+    if [[ -d "$local_dir" ]]; then
+        for file in "$local_dir"/*.desktop; do
+            [[ -f "$file" ]] || continue
+            if grep -q "^Exec=.*cgrun" "$file" 2>/dev/null; then
+                echo "$(basename "$file")"
+                grep "^Exec=" "$file" | sed 's/^/  /'
+            fi
+        done
+    fi
+    exit 0
+fi
+
+if [[ "$action" == "search" ]]; then
+    search_dirs="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/flatpak/exports/share:${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share"
+    IFS=':' read -ra data_dirs <<< "$search_dirs"
+    declare -A seen=()
+    for dir in "${data_dirs[@]}"; do
+        [[ -d "$dir/applications" ]] || continue
+        for file in "$dir/applications"/*.desktop; do
+            [[ -f "$file" ]] || continue
+            bname="$(basename "$file")"
+            [[ -n "${seen[$bname]}" ]] && continue
+            app_title=$(grep -m1 "^Name=" "$file" 2>/dev/null | cut -d= -f2-)
+            if [[ "${bname,,}" == *"${target,,}"* || "${app_title,,}" == *"${target,,}"* ]]; then
+                seen["$bname"]=1
+                printf "%s%s\n" "$bname" "${app_title:+ ($app_title)}"
+            fi
+        done
+    done
+    exit 0
+fi
+
+[[ -z "$target" ]] && die "missing application ID or .desktop file"
+
+# Normalize target filename
+base_name="$(basename "$target")"
+[[ "$base_name" != *.desktop ]] && base_name="${base_name}.desktop"
+dest_file="$local_dir/$base_name"
+
+if [[ "$action" == "remove" ]]; then
+    if [[ -f "$dest_file" ]]; then
+        rm -f "$dest_file"
+        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$local_dir" 2>/dev/null || true
+        echo "Removed: $dest_file"
+    else
+        echo "cgutil: not found: $dest_file" >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+# Resolve cgrun path so desktop launchers always find it
+cgrun_bin="$(command -v cgrun || echo "/usr/local/bin/cgrun")"
+if [[ ! -x "$cgrun_bin" ]]; then
+    echo "cgutil: error: cgrun not found in PATH" >&2
+    echo "Install it to $cgrun_bin for desktop menus to display this app." >&2
+    exit 1
+fi
+
+# Locate source .desktop file (direct path, XDG_DATA_DIRS, or Flatpak exports)
+src_file=""
+if [[ -f "$target" ]]; then
+    src_file="$target"
+else
+    search_dirs="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/flatpak/exports/share:${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share"
+    IFS=':' read -ra data_dirs <<< "$search_dirs"
+    for dir in "${data_dirs[@]}"; do
+        if [[ -f "$dir/applications/$base_name" ]]; then
+            src_file="$dir/applications/$base_name"
+            break
+        fi
+    done
+fi
+
+if [[ -z "$src_file" ]]; then
+    echo "cgutil: could not find '$base_name' in applications directories" >&2
+    exit 1
+fi
+
+# Prevent copying a file onto itself if user passed
+# ~/.local/share/applications/foo.desktop
+if [[ "$(realpath "$src_file")" == "$(realpath -m "$dest_file")" ]]; then
+    tmp_file="$(mktemp)"
+    trap 'rm -f "$tmp_file"' EXIT
+    cp "$src_file" "$tmp_file"
+    src_file="$tmp_file"
+fi
+
+mkdir -p "$local_dir"
+
+prefix="$cgrun_bin"
+if [[ ${#cgrun_opts[@]} -gt 0 ]]; then
+    prefix="$cgrun_bin ${cgrun_opts[*]} --"
+fi
+
+# Rewrite all Exec= lines (including [Desktop Action ...] entries)
+# and disable DBusActivatable
+awk -v prefix="$prefix" '
+    /^DBusActivatable=/ {
+        print "DBusActivatable=false"
+        next
+    }
+    /^Exec=/ {
+        cmd = substr($0, 6)
+        # Strip any existing cgrun wrapper so re-running cgutil updates options cleanly
+        sub(/^([^ ]*\/)?cgrun[[:space:]]+((--(nice|weight|quota|cpus|memnodes)[[:space:]]+[^[:space:]]+[[:space:]]+)*--[[:space:]]+)?/, "", cmd)
+        print "Exec=" prefix " " cmd
+        next
+    }
+    { print }
+' "$src_file" > "$dest_file"
+
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$local_dir" 2>/dev/null || true
+
+echo "Installed: $dest_file"
+grep "^Exec=" "$dest_file"
+

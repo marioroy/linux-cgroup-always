@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+#
+# Launch an application or command inside a unique systemd user scope
+# with cpu, io, and cpuset controllers enabled.
+#
+# Author: https://github.com/marioroy/linux-cgroup-always
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+set -e
+
+usage() {
+    local B="" R=""
+    if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
+        B=$(tput bold 2>/dev/null || true)
+        R=$(tput sgr0 2>/dev/null || true)
+    fi
+
+    cat <<EOF
+${B}NAME${R}
+    ${0##*/} - run a command inside an isolated systemd user scope
+
+${B}SYNOPSIS${R}
+    ${B}${0##*/}${R} [options] [--] <command> [args...]
+
+${B}DESCRIPTION${R}
+    Launches a command in a dedicated systemd user scope with cpu, io,
+    and cpuset controllers enabled for runtime resource isolation.
+    When invoked without tuning options, it isolates the command with
+    default system weights and full CPU access.
+
+${B}OPTIONS${R}
+    ${B}--nice${R} <N>
+        Set cgroup nice priority (-20..19)
+
+    ${B}--weight${R} <1..10000>
+        Set cgroup CPU and I/O weight (1..10000)
+
+    ${B}--quota${R} <1..100>
+        Cap maximum CPU bandwidth as a percentage (1..100)
+
+    ${B}--cpus${R} <list|range|stride|preset>
+        Restrict execution to given CPUs and export WINE_CPU_TOPOLOGY in the
+        exact specified order. Accepts comma-separated CPUs, ranges (start-end),
+        strides (start-end:step, e.g., 0-10:3 -> 0,3,6,9) and ten presets.
+        Presets: performance, powersave, ccd1..ccd4, list1..list4
+        (reads from environment variable CGTERM_<PRESET>_CPUS)
+
+    ${B}--memnodes${R} <list>
+        Restrict memory allocation to specified NUMA nodes (e.g., 0-1)
+
+    ${B}-h, --help${R}
+        Show this help text and exit
+
+${B}EXAMPLES${R}
+    ${0##*/} --nice 10 --quota 80 -- ffmpeg -i input.mp4 output.mp4
+        Run a background job at lower priority with an 80% CPU cap
+
+    ${0##*/} --cpus 0-7:2 -- xterm
+        Pin to physical cores 0, 2, 4, 6 and export WINE_CPU_TOPOLOGY
+
+    ${0##*/} --weight 500 --memnodes 0 -- ./simulation
+        Assign higher resource weight on NUMA node 0
+
+EOF
+}
+
+die() {
+    echo "error: $*" >&2
+    echo "Try '${0##*/} --help' for more information." >&2
+    exit 1
+}
+
+expand_cpu_list() {
+    local list="$1"
+    local part start end step i joined
+    local -a cpus=()
+    local -A seen=()
+    local IFS=','
+
+    for part in $list; do
+        if [[ "$part" =~ ^([0-9]+)-([0-9]+)(:([0-9]+))?$ ]]; then
+            start=${BASH_REMATCH[1]}
+            end=${BASH_REMATCH[2]}
+            step=${BASH_REMATCH[4]:-1}
+            if (( start > end || step < 1 )); then
+                echo "Invalid CPU range: $part" >&2
+                return 1
+            fi
+            for (( i=start; i<=end; i+=step )); do
+                if [ -z "${seen[$i]}" ]; then
+                    seen[$i]=1
+                    cpus+=("$i")
+                fi
+            done
+        elif [[ "$part" =~ ^[0-9]+$ ]]; then
+            if [ -z "${seen[$part]}" ]; then
+                seen[$part]=1
+                cpus+=("$part")
+            fi
+        else
+            echo "Invalid CPU specification: $part" >&2
+            return 1
+        fi
+    done
+
+    if (( ${#cpus[@]} == 0 )); then
+        echo "Empty CPU list" >&2
+        return 1
+    fi
+
+    joined=$(IFS=','; echo "${cpus[*]}")
+    echo "${#cpus[@]}:${joined}"
+}
+
+nice_val=""
+weight_val=""
+quota_pct=""
+cpus_val=""
+memnodes_val=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --nice)
+            [[ -z "$2" || ( "$2" == -* && ! "$2" =~ ^-[0-9]+$ ) ]] && die "option '$1' requires an argument"
+            nice_val="$2"
+            shift 2
+            ;;
+        --weight)
+            [[ -z "$2" || "$2" == -* ]] && die "option '$1' requires an argument"
+            weight_val="$2"
+            shift 2
+            ;;
+        --quota)
+            [[ -z "$2" || "$2" == -* ]] && die "option '$1' requires an argument"
+            quota_pct="$2"
+            shift 2
+            ;;
+        --cpus)
+            [[ -z "$2" || "$2" == -* ]] && die "option '$1' requires an argument"
+            cpus_val="$2"
+            shift 2
+            ;;
+        --memnodes)
+            [[ -z "$2" || "$2" == -* ]] && die "option '$1' requires an argument"
+            memnodes_val="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die "unknown option: $1"
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+[[ $# -eq 0 ]] && die "missing command"
+
+# Determine total CPUs (matching attach_shell_to_unique_cgroup logic)
+mapfile -t cpus < <(lscpu --parse=cpu)
+last_cpu="${cpus[-1]}"
+ncpus=$((last_cpu + 1))
+
+# Enable the io controller by default (cpu and cpuset properties are added below)
+props=(
+    -p "IOAccounting=yes"
+)
+
+# Optional quota override (1..100%)
+if [[ -n "$quota_pct" ]]; then
+    if [[ "$quota_pct" =~ ^[0-9]+$ ]] && (( quota_pct >= 1 && quota_pct <= 100 )); then
+        props+=(-p "CPUQuota=$((ncpus * quota_pct))%")
+    else
+        echo "cgrun: invalid --quota value: $quota_pct (expected 1..100)" >&2
+        exit 1
+    fi
+else
+    props+=(-p "CPUQuota=${ncpus}00%")
+fi
+
+# Optional weight override (1..10000)
+if [[ -n "$weight_val" ]]; then
+    if [[ "$weight_val" =~ ^[0-9]+$ ]] && (( weight_val >= 1 && weight_val <= 10000 )); then
+        props+=(-p "CPUWeight=${weight_val}" -p "IOWeight=${weight_val}")
+    else
+        echo "cgrun: invalid --weight value: $weight_val (expected 1..10000)" >&2
+        exit 1
+    fi
+fi
+
+# Optional nice override (-20..19)
+if [[ -n "$nice_val" ]]; then
+    if [[ "$nice_val" =~ ^-?[0-9]+$ ]] && (( nice_val >= -20 && nice_val <= 19 )); then
+        # Exact Linux kernel sched_prio_to_weight[] scaled to cgroup v2
+        # weight (nice -20..19). Sets initial systemd unit properties
+        # (including IOWeight, which has no .nice knob) and serves as a
+        # fallback even though cpu.weight.nice is also written directly
+        # at application launch for values (15, 18).
+        nice_weights=(
+            8668 6935 5548 4438 3551 2841 2273 1818 1455 1164
+             931  745  596  477  381  305  244  195  156  125
+             100   80   64   51   41   33   26   21   17   14
+              11    9    7    6    4    4    3    2    2    1
+        )
+        weight="${nice_weights[$((nice_val + 20))]}"
+        props+=(-p "CPUWeight=${weight}" -p "IOWeight=${weight}")
+    else
+        echo "cgrun: invalid --nice value: $nice_val (expected -20..19)" >&2
+        exit 1
+    fi
+fi
+
+# Optional CPU affinity override
+if [[ -n "$cpus_val" ]]; then
+    case "$cpus_val" in
+        performance|powersave|ccd[1-4]|list[1-4])
+            var_name="CGTERM_${cpus_val^^}_CPUS"
+            if [[ -z "${!var_name}" ]]; then
+                echo "cgrun: $var_name is undefined" >&2
+                exit 1
+            fi
+            cpus_val="${!var_name}"
+            ;;
+    esac
+    wine_topo=$(expand_cpu_list "$cpus_val") || exit 1
+    export WINE_CPU_TOPOLOGY="$wine_topo"
+    expanded_cpus="${wine_topo#*:}"
+    props+=(-p "AllowedCPUs=${expanded_cpus}")
+else
+    props+=(-p "AllowedCPUs=0-${last_cpu}")
+fi
+
+# Optional NUMA memory node affinity override
+if [[ -n "$memnodes_val" ]]; then
+    props+=(-p "AllowedMemoryNodes=${memnodes_val}")
+fi
+
+# Derive a clean unit name (skipping 'env' and KEY=VALUE prefixes if present)
+app_cmd="$1"
+if [[ "$(basename "$app_cmd")" == "env" ]]; then
+    for arg in "${@:2}"; do
+        [[ "$arg" == -* || "$arg" == *=* ]] && continue
+        app_cmd="$arg"
+        break
+    done
+fi
+app_name="$(basename "$app_cmd")"
+app_name="${app_name//[^a-zA-Z0-9_.-]/_}"
+
+# Clear INVOCATION_ID so launching from an already-wrapped terminal
+# starts a clean scope
+unset INVOCATION_ID
+
+# Sync cpu.weight.nice explicitly so sysfs reports the exact nice value (15, 18)
+# cpu.weight collisions at (4, 2)
+if [[ "$nice_val" == "15" || "$nice_val" == "18" ]]; then
+    exec systemd-run -q --user --scope --unit="app-${app_name}-$$" "${props[@]}" -- \
+        bash -c '
+            read -r cg < /proc/self/cgroup
+            printf "%s\n" "$1" > "/sys/fs/cgroup${cg#*::}/cpu.weight.nice"
+            shift
+            exec "$@"
+        ' _ "$nice_val" "$@"
+else
+    exec systemd-run -q --user --scope --unit="app-${app_name}-$$" "${props[@]}" -- "$@"
+fi
+

@@ -32,6 +32,47 @@ function attach_shell_to_unique_cgroup {
          -p AllowedCPUs="0-${cpus[-1]}" -- "$BASH"
 }
 
+_cgterm_expand_cpu_list() {
+    local list="$1"
+    local part start end step i joined
+    local -a cpus=()
+    local -A seen=()
+    local IFS=','
+
+    for part in $list; do
+        if [[ "$part" =~ ^([0-9]+)-([0-9]+)(:([0-9]+))?$ ]]; then
+            start=${BASH_REMATCH[1]}
+            end=${BASH_REMATCH[2]}
+            step=${BASH_REMATCH[4]:-1}
+            if (( start > end || step < 1 )); then
+                echo "Invalid CPU range: $part" >&2
+                return 1
+            fi
+            for (( i=start; i<=end; i+=step )); do
+                if [[ -z "${seen[$i]}" ]]; then
+                    seen[$i]=1
+                    cpus+=("$i")
+                fi
+            done
+        elif [[ "$part" =~ ^[0-9]+$ ]]; then
+            if [[ -z "${seen[$part]}" ]]; then
+                seen[$part]=1
+                cpus+=("$part")
+            fi
+        else
+            echo "Invalid CPU specification: $part" >&2
+            return 1
+        fi
+    done
+
+    if (( ${#cpus[@]} == 0 )); then
+        echo "Empty CPU list" >&2
+        return 1
+    fi
+
+    (IFS=','; echo "${cpus[*]}")
+}
+
 function cgterm_cpus {
     # Get or set the cgroup list of CPU indices or ranges.
     local match="/user.slice/user-$UID.slice/term-"
@@ -50,39 +91,39 @@ function cgterm_cpus {
         if [ -z "$cpus" ]; then
             read -r cpus < "/sys/fs/cgroup/$cpath/cpuset.cpus.effective"
         fi
-        echo "$cpus"
+        echo "cpus: $cpus"
     else
         if [[ "$cgroup" = *"$match"* ]]; then
             echo "cannot apply change: attached to a base cgroup"
             return 1
         fi
-        if [ "$1" = "all" ]; then
-            local cpus=(); readarray -t cpus < <(lscpu --parse=cpu)
-            local last="${cpus[-1]}"
-            echo "0-$last" > "/sys/fs/cgroup/$cpath/cpuset.cpus" || return 1
-            if [ -z "$2" ]; then
-                # prevent recursion
-                cgterm_memnodes "all" "_internal_use_"
+
+        local spec="$1"
+        local reset_mems=0
+
+        if [[ "$spec" == "all" ]]; then
+            local -a cpus=(); readarray -t cpus < <(lscpu --parse=cpu)
+            spec="0-${cpus[-1]}"
+            reset_mems=1
+        elif [[ "$spec" =~ ^(performance|powersave|ccd[1-4]|list[1-4])$ ]]; then
+            local var_name="CGTERM_${spec^^}_CPUS"
+            if [[ -z "${!var_name}" ]]; then
+                echo "cannot apply change: $var_name undefined"
+                return 1
             fi
-        elif [ "$1" = "performance" ]; then
-            if [ -z "$CGTERM_PERFORMANCE_CPUS" ]; then
-                echo "cannot apply change: CGTERM_PERFORMANCE_CPUS undefined"
-            else
-                echo "$CGTERM_PERFORMANCE_CPUS" \
-                    > "/sys/fs/cgroup/$cpath/cpuset.cpus" || return 1
-                cgterm_memnodes "all" "_internal_use_"
-            fi
-        elif [ "$1" = "powersave" ]; then
-            if [ -z "$CGTERM_POWERSAVE_CPUS" ]; then
-                echo "cannot apply change: CGTERM_POWERSAVE_CPUS undefined"
-            else
-                echo "$CGTERM_POWERSAVE_CPUS" \
-                    > "/sys/fs/cgroup/$cpath/cpuset.cpus" || return 1
-                cgterm_memnodes "all" "_internal_use_"
-            fi
-        else
-            echo "$1" > "/sys/fs/cgroup/$cpath/cpuset.cpus" || return 1
+            spec="${!var_name}"
+            reset_mems=1
         fi
+
+        local expanded
+        expanded=$(_cgterm_expand_cpu_list "$spec") || return 1
+        echo "$expanded" > "/sys/fs/cgroup/$cpath/cpuset.cpus" || return 1
+
+        if (( reset_mems )) && [[ -z "$2" ]]; then
+            cgterm_memnodes "all" "_internal_use_"
+        fi
+
+        cgterm_cpus
     fi
 }
 
@@ -105,7 +146,7 @@ function cgterm_memnodes {
         if [ -z "$nodes" ]; then
             read -r nodes < "/sys/fs/cgroup/$cpath/cpuset.mems.effective"
         fi
-        echo "$nodes"
+        echo "memnodes: $nodes"
     else
         if [[ "$cgroup" = *"$match"* ]]; then
             echo "cannot apply change: attached to a base cgroup"
@@ -118,7 +159,8 @@ function cgterm_memnodes {
             [[ -z "$last" || "$last" = "# Node" ]] && last=0
             echo "0-$last" > "/sys/fs/cgroup/$cpath/cpuset.mems" || return 1
             if [ -z "$2" ]; then
-                # prevent recursion
+                cgterm_memnodes
+                # prevent recursion with "all" argument
                 cgterm_cpus "all" "_internal_use_"
             fi
         else
@@ -147,7 +189,8 @@ function cgterm_memnodes {
                 fi
             done
 
-            # Set CPU affinity
+            # Display memory nodes and apply CPU affinity
+            cgterm_memnodes
             if [ -z "$cpus" ]; then
                 cgterm_cpus all
             else
@@ -170,9 +213,9 @@ function cgterm_nice {
 
     if [ -z "$1" ]; then
         if [ "$idle" = "1" ]; then
-            echo "idle"
+            echo "nice: idle"
         else
-            echo "$nice"
+            echo "nice: $nice"
         fi
     else
         if [[ "$cgroup" = *"$match"* ]]; then
@@ -184,12 +227,14 @@ function cgterm_nice {
             if [ -e "/sys/fs/cgroup/$cpath/io.weight" ]; then
                 echo "1" > "/sys/fs/cgroup/$cpath/io.weight"
             fi
+            echo "nice: idle"
         elif [[ "$1" = "normal" ]]; then
             echo "0" > "/sys/fs/cgroup/$cpath/cpu.idle" || return 1
             echo "100" > "/sys/fs/cgroup/$cpath/cpu.weight" || return 1
             if [ -e "/sys/fs/cgroup/$cpath/io.weight" ]; then
                 echo "100" > "/sys/fs/cgroup/$cpath/io.weight"
             fi
+            echo "nice: 0"
         elif [[ "$1" =~ ^-?[0-9]+$ ]] && (($1 >= -20 && $1 <= 19)); then
             echo "0" > "/sys/fs/cgroup/$cpath/cpu.idle" || return 1
             echo "$1" > "/sys/fs/cgroup/$cpath/cpu.weight.nice" || return 1
@@ -198,6 +243,7 @@ function cgterm_nice {
                 read -r weight < "/sys/fs/cgroup/$cpath/cpu.weight"
                 echo "$weight" > "/sys/fs/cgroup/$cpath/io.weight"
             fi
+            echo "nice: $1"
         else
             echo "invalid argument"
             return 1
@@ -224,7 +270,7 @@ function cgterm_quota {
     fi
 
     if [ -z "$1" ]; then
-        echo $((max * 100 / ncpus / period))
+        echo "quota: $((max * 100 / ncpus / period))"
     else
         if [[ "$cgroup" = *"$match"* ]]; then
             echo "cannot apply change: attached to a base cgroup"
@@ -233,6 +279,7 @@ function cgterm_quota {
         if [[ "$1" =~ ^[0-9]+$ ]] && (($1 >= 1 && $1 <= 100)); then
             max=$((ncpus * period * $1 / 100))
             echo "$max $period" > "/sys/fs/cgroup/$cpath/cpu.max" || return 1
+            echo "quota: $1"
         else
             echo "invalid argument"
             return 1
@@ -253,9 +300,9 @@ function cgterm_weight {
 
     if [ -z "$1" ]; then
         if [ "$idle" = "1" ]; then
-            echo "idle"
+            echo "weight: idle"
         else
-            echo "$weight"
+            echo "weight: $weight"
         fi
     else
         if [[ "$cgroup" = *"$match"* ]]; then
@@ -267,18 +314,21 @@ function cgterm_weight {
             if [ -e "/sys/fs/cgroup/$cpath/io.weight" ]; then
                 echo "1" > "/sys/fs/cgroup/$cpath/io.weight"
             fi
+            echo "weight: idle"
         elif [[ "$1" = "normal" ]]; then
             echo "0" > "/sys/fs/cgroup/$cpath/cpu.idle" || return 1
             echo "100" > "/sys/fs/cgroup/$cpath/cpu.weight" || return 1
             if [ -e "/sys/fs/cgroup/$cpath/io.weight" ]; then
                 echo "100" > "/sys/fs/cgroup/$cpath/io.weight"
             fi
+            echo "weight: 100"
         elif [[ "$1" =~ ^[0-9]+$ ]] && (($1 >= 1 && $1 <= 10000)); then
             echo "0" > "/sys/fs/cgroup/$cpath/cpu.idle" || return 1
             echo "$1" > "/sys/fs/cgroup/$cpath/cpu.weight" || return 1
             if [ -e "/sys/fs/cgroup/$cpath/io.weight" ]; then
                 echo "$1" > "/sys/fs/cgroup/$cpath/io.weight"
             fi
+            echo "weight: $1"
         else
             echo "invalid argument"
             return 1
@@ -320,6 +370,13 @@ function cgterm_reset {
         echo "0-${last%,*}" > "/sys/fs/cgroup/$cpath/cpuset.cpus"
         echo "0-$lastnode" > "/sys/fs/cgroup/$cpath/cpuset.mems"
     fi
+
+    # Display the key-value pairs.
+    cgterm_cpus
+    cgterm_memnodes
+    cgterm_quota
+    cgterm_weight
+    cgterm_nice
 }
 
 attach_shell_to_unique_cgroup
