@@ -287,6 +287,12 @@ $ cgutil --remove firefox
 Removed: /home/mario/.local/share/applications/firefox.desktop
 ```
 
+Alternatively, to pin individual games rather than the entire Steam client, set the game's **Launch Options** in Steam to use `cgrun` (or CachyMod `taskmod` if you don't need a separate systemd scope):
+
+```text
+cgrun --cpus 0-5,24-29 -- %command%
+```
+
 ### Running Commands Directly with `cgrun`
 
 `cgrun` can also wrap commands directly from a terminal or custom launcher. When `--cpus` is provided, `cgrun` expands comma-separated CPUs, ranges (`start-end`), and strides (`start-end:step`), applying `AllowedCPUs` to the scope and exporting `WINE_CPU_TOPOLOGY` in the exact order specified.
