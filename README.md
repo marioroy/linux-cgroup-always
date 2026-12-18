@@ -4,7 +4,95 @@ Ghostty-like `linux-cgroup = always` feature via systemd-run. The benefit is ove
 
 This works with { `alacritty`, `kitty`, `konsole`, `mate-terminal`, `qterminal`, `roxterm`, `screen`, `terminator`, `tmux: server`, `xfce4-terminal` } and interactive shells { `bash`, `fish`, `zsh` }. For GUI desktop applications and standalone commands, use `cgrun` and `cgutil`. Refer to the end of the readme for Ghostty and GNOME Terminal setup.
 
-## Shell Activation
+## Desktop Applications (`cgrun` & `cgutil`)
+
+Standalone utilities in `bin/` allow launching GUI desktop applications (or arbitrary commands) inside isolated systemd user scopes with full `cpu`, `io`, and `cpuset` controller support. Running `cgrun` or `cgutil` without any resource-tuning options simply places the application in its own dedicated cgroup scope for fair resource isolation.
+
+### Installation
+
+Copy the utilities to `/usr/local/bin`:
+
+```bash
+sudo cp bin/cgrun bin/cgutil /usr/local/bin/
+sudo chmod +x /usr/local/bin/cgrun /usr/local/bin/cgutil
+```
+
+To uninstall, remove the two files:
+
+```bash
+sudo rm -f /usr/local/bin/cgrun /usr/local/bin/cgutil
+```
+
+### Wrapping `.desktop` Applications with `cgutil`
+
+`cgutil` copies a system (or Flatpak) `.desktop` file into `~/.local/share/applications/`, sets `DBusActivatable=false`, and prefixes all `Exec=` lines with `cgrun`.
+
+```bash
+# Wrap an application with default cgroup settings
+$ cgutil firefox
+Installed: /home/mario/.local/share/applications/firefox.desktop
+Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox %u
+Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --new-window %u
+Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --private-window %u
+Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --ProfileManager
+
+# Find the .desktop filename for an installed application
+$ cgutil --search handbrake
+fr.handbrake.ghb.desktop (HandBrake)
+
+# Wrap an application with custom nice priority, CPU quota, or CPU affinity
+$ cgutil --nice 10 --quota 75 --cpus 0-7 fr.handbrake.ghb.desktop
+Installed: /home/mario/.local/share/applications/fr.handbrake.ghb.desktop
+Exec=/usr/local/bin/cgrun --nice 10 --quota 75 --cpus 0-7 -- ghb %f
+
+# Pin a game launcher (e.g. Steam) to specific CCDs and export WINE_CPU_TOPOLOGY
+$ cgutil --cpus 0-5,24-29 steam
+Installed: /home/mario/.local/share/applications/steam.desktop
+Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam %U
+Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam steam://store
+...
+
+# List wrapped .desktop files
+$ cgutil --list
+firefox.desktop
+  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox %u
+  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --new-window %u
+  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --private-window %u
+  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --ProfileManager
+fr.handbrake.ghb.desktop
+  Exec=/usr/local/bin/cgrun --nice 10 --quota 75 --cpus 0-7 -- ghb %f
+steam.desktop
+  Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam %U
+  Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam steam://store
+  ...
+
+# Remove a local .desktop override
+$ cgutil --remove firefox
+Removed: /home/mario/.local/share/applications/firefox.desktop
+```
+
+Alternatively, to pin individual games rather than the entire Steam client, set the game's **Launch Options** in Steam to use `cgrun` (or CachyMod `taskmod` if you don't need a separate systemd scope):
+
+```text
+cgrun --cpus 0-5,24-29 -- %command%
+```
+
+### Running Commands Directly with `cgrun`
+
+`cgrun` can also wrap commands directly from a terminal or custom launcher. When `--cpus` is provided, `cgrun` expands comma-separated CPUs, ranges (`start-end`), and strides (`start-end:step`), applying `AllowedCPUs` to the scope and exporting `WINE_CPU_TOPOLOGY` in the exact order specified.
+
+```bash
+# Run a background job with low priority and a CPU quota
+$ cgrun --nice 10 --quota 80 -- /usr/bin/ffmpeg -i input.mp4 output.mp4
+$ cgrun --nice 15 -- make -j$(nproc)
+
+# Pin to physical cores only (stride 2) with explicit weight and NUMA node affinity
+$ cgrun --weight 500 --cpus 0-47:2 --memnodes 0-1 -- ./my-simulation-job
+```
+
+---
+
+## Terminal Shell Activation
 
 Preferably, source the environment file near the top of your shell startup script for early activation.
 
@@ -56,7 +144,7 @@ $ env INVOCATION_ID= screen -S my_project
 $ env INVOCATION_ID= tmux
 ```
 
-## Helper Functions 
+## Terminal Helper Functions 
 
 ### cgterm_cpus
 
@@ -216,94 +304,6 @@ memnodes: 0-1    # cpuset.mems      0 or 0-N
 quota: 100       # cpu.max          max 100000
 weight: 100      # cpu/io.weight    100
 nice: 0          # cpu.weight.nice  0
-```
-
----
-
-## Desktop Applications (`cgrun` & `cgutil`)
-
-Standalone utilities in `bin/` allow launching GUI desktop applications (or arbitrary commands) inside isolated systemd user scopes with full `cpu`, `io`, and `cpuset` controller support. Running `cgrun` or `cgutil` without any resource-tuning options simply places the application in its own dedicated cgroup scope for fair resource isolation.
-
-### Installation
-
-Copy the utilities to `/usr/local/bin`:
-
-```bash
-sudo cp bin/cgrun bin/cgutil /usr/local/bin/
-sudo chmod +x /usr/local/bin/cgrun /usr/local/bin/cgutil
-```
-
-To uninstall, remove the two files:
-
-```bash
-sudo rm -f /usr/local/bin/cgrun /usr/local/bin/cgutil
-```
-
-### Wrapping `.desktop` Applications with `cgutil`
-
-`cgutil` copies a system (or Flatpak) `.desktop` file into `~/.local/share/applications/`, sets `DBusActivatable=false`, and prefixes all `Exec=` lines with `cgrun`.
-
-```bash
-# Wrap an application with default cgroup settings
-$ cgutil firefox
-Installed: /home/mario/.local/share/applications/firefox.desktop
-Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox %u
-Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --new-window %u
-Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --private-window %u
-Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --ProfileManager
-
-# Find the .desktop filename for an installed application
-$ cgutil --search handbrake
-fr.handbrake.ghb.desktop (HandBrake)
-
-# Wrap an application with custom nice priority, CPU quota, or CPU affinity
-$ cgutil --nice 10 --quota 75 --cpus 0-7 fr.handbrake.ghb.desktop
-Installed: /home/mario/.local/share/applications/fr.handbrake.ghb.desktop
-Exec=/usr/local/bin/cgrun --nice 10 --quota 75 --cpus 0-7 -- ghb %f
-
-# Pin a game launcher (e.g. Steam) to specific CCDs and export WINE_CPU_TOPOLOGY
-$ cgutil --cpus 0-5,24-29 steam
-Installed: /home/mario/.local/share/applications/steam.desktop
-Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam %U
-Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam steam://store
-...
-
-# List wrapped .desktop files
-$ cgutil --list
-firefox.desktop
-  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox %u
-  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --new-window %u
-  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --private-window %u
-  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --ProfileManager
-fr.handbrake.ghb.desktop
-  Exec=/usr/local/bin/cgrun --nice 10 --quota 75 --cpus 0-7 -- ghb %f
-steam.desktop
-  Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam %U
-  Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam steam://store
-  ...
-
-# Remove a local .desktop override
-$ cgutil --remove firefox
-Removed: /home/mario/.local/share/applications/firefox.desktop
-```
-
-Alternatively, to pin individual games rather than the entire Steam client, set the game's **Launch Options** in Steam to use `cgrun` (or CachyMod `taskmod` if you don't need a separate systemd scope):
-
-```text
-cgrun --cpus 0-5,24-29 -- %command%
-```
-
-### Running Commands Directly with `cgrun`
-
-`cgrun` can also wrap commands directly from a terminal or custom launcher. When `--cpus` is provided, `cgrun` expands comma-separated CPUs, ranges (`start-end`), and strides (`start-end:step`), applying `AllowedCPUs` to the scope and exporting `WINE_CPU_TOPOLOGY` in the exact order specified.
-
-```bash
-# Run a background job with low priority and a CPU quota
-$ cgrun --nice 10 --quota 80 -- /usr/bin/ffmpeg -i input.mp4 output.mp4
-$ cgrun --nice 15 -- make -j$(nproc)
-
-# Pin to physical cores only (stride 2) with explicit weight and NUMA node affinity
-$ cgrun --weight 500 --cpus 0-47:2 --memnodes 0-1 -- ./my-simulation-job
 ```
 
 ---
