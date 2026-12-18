@@ -2,7 +2,7 @@
 
 Ghostty-like `linux-cgroup = always` feature via systemd-run. The benefit is overall improved desktop interactivity by preventing resource hogging, enhancing isolation, and ensuring fair resource distribution.
 
-This works with { `alacritty`, `kitty`, `konsole`, `qterminal`, `screen`, `tmux: server` } and interactive shells { `bash`, `fish`, `zsh` }. For GUI desktop applications and standalone commands, use `cgrun` and `cgutil`. Refer to the end of the readme for Ghostty and GNOME Terminal setup.
+This works with { `alacritty`, `kitty`, `konsole`, `mate-terminal`, `qterminal`, `roxterm`, `screen`, `terminator`, `tmux: server`, `xfce4-terminal` } and interactive shells { `bash`, `fish`, `zsh` }. For GUI desktop applications and standalone commands, use `cgrun` and `cgutil`. Refer to the end of the readme for Ghostty and GNOME Terminal setup.
 
 ## Shell Activation
 

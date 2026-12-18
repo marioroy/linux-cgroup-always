@@ -9,15 +9,16 @@ function attach_shell_to_unique_cgroup {
 
     # If the parent terminal command is not in the list, do nothing.
     # Ghostty provides support with the "linux-cgroup = always" option.
-    # Refer to readme for GNOME Terminal. Other terminal applications
+    # Refer to README for GNOME Terminal. Other terminal applications
     # can be supported, by adding /proc/$PPID/comm result to the list.
     local cmd=""
     read -r cmd < "/proc/$PPID/comm"
     case "$cmd" in
-        alacritty|kitty|konsole|qterminal|screen|"tmux: server")
+        alacritty|kitty|konsole|mate-terminal|qterminal|roxterm|terminator|xfce4-terminal)
             # supported - proceed
             ;;
-        sshd-session)
+        screen|sshd-session|"tmux: server")
+            # supported
             ;;
         *) return 0
     esac
