@@ -2,7 +2,10 @@
 
 Ghostty-like `linux-cgroup = always` feature via systemd-run. The benefit is overall improved desktop interactivity by preventing resource hogging, enhancing isolation, and ensuring fair resource distribution.
 
-This works with { `alacritty`, `kitty`, `konsole`, `mate-terminal`, `qterminal`, `roxterm`, `screen`, `terminator`, `tmux: server`, `xfce4-terminal` } and interactive shells { `bash`, `fish`, `zsh` }. For GUI desktop applications and standalone commands, use `cgrun` and `cgutil`. Refer to the end of the readme for Ghostty and GNOME Terminal setup.
+This works with { `alacritty`, `deepin-terminal`, `foot`, `kitty`, `konsole`, `mate-terminal`, `qterminal`, `roxterm`, `screen`, `terminator`, `terminology`, `tmux: server`, `urxvt`, `urxvtd`, `wezterm-gui`, `wezterm-mux-server`, `xfce4-terminal`, `xterm`, `zellij` } and interactive shells { `bash`, `fish`, `zsh` }. For GUI desktop applications and standalone commands, use `cgrun` and `cgutil`. Refer to the end of the readme for Ghostty and GNOME Terminal setup.
+
+> [!NOTE]
+> Modern VTE-based terminals (such as Guake, LXTerminal, Ptyxis, Sakura, and Tilix) isolate tabs natively via `vte-spawn-*.scope` and require no extra configuration.
 
 ## Desktop Applications (`cgrun` & `cgutil`)
 
@@ -135,13 +138,14 @@ system.slice                         66    0.1 444.9M       -        -
 
 ## Starting tmux or Terminal Emulator interactively
 
-The `INVOCATION_ID` environment variable is set by `systemd` for all processes started as part of a service unit, including those launched via `systemd-run`. If starting `screen`, `tmux`, or another terminal emulator from inside the shell, clear the `INVOCATION_ID` variable.
+The `INVOCATION_ID` environment variable is set by `systemd` for all processes started as part of a service unit, including those launched via `systemd-run`. If starting `screen`, `tmux`, `zellij`, or another terminal emulator from inside the shell, clear the `INVOCATION_ID` variable.
 
 ```bash
 $ env INVOCATION_ID= konsole -e zsh
 $ env INVOCATION_ID= qterminal -e zsh
 $ env INVOCATION_ID= screen -S my_project
 $ env INVOCATION_ID= tmux
+$ env INVOCATION_ID= zellij
 ```
 
 ## Terminal Helper Functions 
@@ -350,6 +354,10 @@ Restart the service. This will close any opened GNOME Terminal windows. So, be m
 systemctl --user daemon-reload
 systemctl --user restart gnome-terminal-server.service
 ```
+
+## VTE-Based Terminals (Guake, LXTerminal, Ptyxis, Sakura, Tilix)
+
+Modern versions of VTE (`libvte`) natively delegate each child shell process to its own systemd user scope (`vte-spawn-<UUID>.scope`) under `app.slice` whenever a systemd user session is active. Because each tab or window is already isolated in a dedicated scope with `cpu` and `cpuset` controllers enabled, calling `attach_shell_to_unique_cgroup` is a NO-OP and all `cgterm_*` helper functions work out of the box.
 
 ---
 

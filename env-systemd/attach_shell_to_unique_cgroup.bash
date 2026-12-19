@@ -7,17 +7,27 @@ function attach_shell_to_unique_cgroup {
     # If not running interactively or previously attached, do nothing.
     [[ $- != *i* || -n "$INVOCATION_ID" ]] && return 0
 
-    # If the parent terminal command is not in the list, do nothing.
+    # Modern versions of VTE (libvte) natively delegate child shell
+    # processes to systemd user scopes (vte-spawn-*.scope) whenever
+    # systemd user sessions are active. These terminals are supported
+    # out of the box and do not need to be added to the list below
+    # (e.g., Guake, LXTerminal, Ptyxis, Sakura, Tilix).
+    #
     # Ghostty provides support with the "linux-cgroup = always" option.
     # Refer to README for GNOME Terminal. Other terminal applications
     # can be supported, by adding /proc/$PPID/comm result to the list.
+
+    # If the parent terminal command is not in the list, do nothing.
     local cmd=""
     read -r cmd < "/proc/$PPID/comm"
+
     case "$cmd" in
-        alacritty|kitty|konsole|mate-terminal|qterminal|roxterm|terminator|xfce4-terminal)
+        alacritty | deepin-terminal | foot | kitty | konsole | mate-terminal | \
+        qterminal | roxterm | terminator | terminology | urxvt | urxvtd | \
+        wezterm-gui | xfce4-terminal | xterm )
             # supported - proceed
             ;;
-        screen|sshd-session|"tmux: server")
+        screen | sshd-session | "tmux: server" | wezterm-mux-ser | zellij )
             # supported
             ;;
         *) return 0
