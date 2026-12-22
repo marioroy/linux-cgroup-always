@@ -7,6 +7,11 @@ This works with { `alacritty`, `deepin-terminal`, `foot`, `kitty`, `konsole`, `m
 > [!NOTE]
 > Modern VTE-based terminals (such as Guake, LXTerminal, Ptyxis, Sakura, and Tilix) isolate tabs natively via `vte-spawn-*.scope` and require no extra configuration.
 
+### Why Cgroup Isolation Works
+
+* **Per-group CPU division:** In Linux cgroup v2 (`cpu.weight`), CPU bandwidth is partitioned **per cgroup first**, not per process. If your desktop session runs in one scope and a `make -j32` build runs in another at the default equal weight (`100`), the build scope is capped at **50% (1/2)** of total CPU under full contention rather than starving the desktop.
+* **Contained thread contention:** Those 32 compiler processes split that 50% share among themselves (~1.5% each), while your desktop scope keeps uninterrupted access to its 50% share.
+
 ## Desktop Applications (`cgrun` & `cgutil`)
 
 Standalone utilities in `bin/` allow launching GUI desktop applications (or arbitrary commands) inside isolated systemd user scopes with full `cpu`, `io`, and `cpuset` controller support. Running `cgrun` or `cgutil` without any resource-tuning options simply places the application in its own dedicated cgroup scope for fair resource isolation.
@@ -31,17 +36,15 @@ sudo rm -f /usr/local/bin/cgrun /usr/local/bin/cgutil
 `cgutil` copies a system (or Flatpak) `.desktop` file into `~/.local/share/applications/`, sets `DBusActivatable=false`, and prefixes all `Exec=` lines with `cgrun`.
 
 ```bash
-# Wrap an application with default cgroup settings
-$ cgutil firefox
-Installed: /home/mario/.local/share/applications/firefox.desktop
-Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox %u
-Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --new-window %u
-Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --private-window %u
-Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --ProfileManager
-
 # Find the .desktop filename for an installed application
+$ cgutil --search obs
+com.obsproject.Studio.desktop (OBS Studio)
+
 $ cgutil --search handbrake
 fr.handbrake.ghb.desktop (HandBrake)
+
+# Wrap an application with default cgroup settings
+$ cgutil com.obsproject.Studio.desktop
 
 # Wrap an application with custom nice priority, CPU quota, or CPU affinity
 $ cgutil --nice 10 --quota 75 --cpus 0-7 fr.handbrake.ghb.desktop
@@ -57,11 +60,8 @@ Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam steam://store
 
 # List wrapped .desktop files
 $ cgutil --list
-firefox.desktop
-  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox %u
-  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --new-window %u
-  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --private-window %u
-  Exec=/usr/local/bin/cgrun /usr/lib/firefox/firefox --ProfileManager
+com.obsproject.Studio.desktop
+  Exec=/usr/local/bin/cgrun obs
 fr.handbrake.ghb.desktop
   Exec=/usr/local/bin/cgrun --nice 10 --quota 75 --cpus 0-7 -- ghb %f
 steam.desktop
@@ -70,8 +70,8 @@ steam.desktop
   ...
 
 # Remove a local .desktop override
-$ cgutil --remove firefox
-Removed: /home/mario/.local/share/applications/firefox.desktop
+$ cgutil --remove steam
+Removed: /home/mario/.local/share/applications/steam.desktop
 ```
 
 Alternatively, to pin individual games rather than the entire Steam client, set the game's **Launch Options** in Steam to use `cgrun` (or CachyMod `taskmod` if you don't need a separate systemd scope):
