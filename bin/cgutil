@@ -92,6 +92,38 @@ die() {
 }
 
 local_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+
+search_dirs="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/flatpak/exports/share:${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share"
+
+# Find an upstream (system or Flatpak) .desktop file by basename
+find_upstream_desktop() {
+    local bname="$1"
+    local dir
+    IFS=':' read -ra data_dirs <<< "$search_dirs"
+    for dir in "${data_dirs[@]}"; do
+        if [[ -f "$dir/applications/$bname" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Strip cgrun wrappers from Exec= lines in-place for local-only .desktop files
+unwrap_exec_lines() {
+    local file="$1"
+    local tmp_file
+    tmp_file="$(mktemp)"
+    awk '
+        /^Exec=/ {
+            cmd = substr($0, 6)
+            sub(/^([^ ]*\/)?cgrun[[:space:]]+((--(nice|weight|quota|cpus|memnodes)[[:space:]]+[^[:space:]]+[[:space:]]+)*--[[:space:]]+)?/, "", cmd)
+            print "Exec=" cmd
+            next
+        }
+        { print }
+    ' "$file" > "$tmp_file" && mv "$tmp_file" "$file"
+}
+
 cgrun_opts=()
 action="install"
 target=""
@@ -152,8 +184,7 @@ if [[ "$action" == "list" ]]; then
 fi
 
 if [[ "$action" == "search" ]]; then
-    search_dirs="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/flatpak/exports/share:${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share"
-    IFS=':' read -ra data_dirs <<< "$search_dirs"
+    IFS=':' read -ra data_dirs <<< "${XDG_DATA_HOME:-$HOME/.local/share}:$search_dirs"
     declare -A seen=()
     for dir in "${data_dirs[@]}"; do
         [[ -d "$dir/applications" ]] || continue
@@ -179,13 +210,22 @@ base_name="$(basename "$target")"
 dest_file="$local_dir/$base_name"
 
 if [[ "$action" == "remove" ]]; then
-    if [[ -f "$dest_file" ]]; then
-        rm -f "$dest_file"
-        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$local_dir" 2>/dev/null || true
-        echo "Removed: $dest_file"
-    else
-        echo "cgutil: not found: $dest_file" >&2
+    if [[ ! -f "$dest_file" ]]; then
+        echo "error: not found: $dest_file" >&2
         exit 1
+    fi
+    # Check if an upstream .desktop exists;
+    if find_upstream_desktop "$base_name"; then
+        rm -f "$dest_file"
+        command -v update-desktop-database >/dev/null 2>&1 && \
+                   update-desktop-database "$local_dir" 2>/dev/null || true
+        echo "Removed: $dest_file"
+    # if not, unwrap in-place instead of deleting
+    else
+        unwrap_exec_lines "$dest_file"
+        command -v update-desktop-database >/dev/null 2>&1 && \
+                   update-desktop-database "$local_dir" 2>/dev/null || true
+        echo "Updated: $dest_file"
     fi
     exit 0
 fi
@@ -203,8 +243,7 @@ src_file=""
 if [[ -f "$target" ]]; then
     src_file="$target"
 else
-    search_dirs="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/flatpak/exports/share:${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share"
-    IFS=':' read -ra data_dirs <<< "$search_dirs"
+    IFS=':' read -ra data_dirs <<< "${XDG_DATA_HOME:-$HOME/.local/share}:$search_dirs"
     for dir in "${data_dirs[@]}"; do
         if [[ -f "$dir/applications/$base_name" ]]; then
             src_file="$dir/applications/$base_name"
