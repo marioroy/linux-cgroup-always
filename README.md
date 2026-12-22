@@ -7,7 +7,7 @@ This works with { `alacritty`, `deepin-terminal`, `foot`, `kitty`, `konsole`, `m
 > [!NOTE]
 > Modern VTE-based terminals (such as Guake, LXTerminal, Ptyxis, Sakura, and Tilix) isolate tabs natively via `vte-spawn-*.scope` and require no extra configuration.
 
-### Why Cgroup Isolation Works
+### How Cgroup Isolation Works
 
 * **Per-group CPU division:** In Linux cgroup v2 (`cpu.weight`), CPU bandwidth is partitioned **per cgroup first**, not per process. If your desktop session runs in one scope and a `make -j32` build runs in another at the default equal weight (`100`), the build scope is capped at **50% (1/2)** of total CPU under full contention rather than starving the desktop.
 * **Contained thread contention:** Those 32 compiler processes split that 50% share among themselves (~1.5% each), while your desktop scope keeps uninterrupted access to its 50% share.
