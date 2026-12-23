@@ -33,7 +33,7 @@ sudo rm -f /usr/local/bin/cgrun /usr/local/bin/cgutil
 
 ### Wrapping `.desktop` Applications with `cgutil`
 
-`cgutil` copies a system (or Flatpak) `.desktop` file into `~/.local/share/applications/`, sets `DBusActivatable=false`, and prefixes all `Exec=` lines with `cgrun`.
+`cgutil` copies a system (or Flatpak) `.desktop` file into `~/.local/share/applications/`, sets `DBusActivatable=false`, and prefixes all `Exec=` lines with `cgrun`. This is beneficial for applications that involve busy CPU burners.
 
 ```bash
 # Find the .desktop filename for an installed application
@@ -45,18 +45,13 @@ fr.handbrake.ghb.desktop (HandBrake)
 
 # Wrap an application with default cgroup settings
 $ cgutil com.obsproject.Studio.desktop
+Installed: /home/mario/.local/share/applications/com.obsproject.Studio.desktop
+Exec=/usr/local/bin/cgrun obs
 
 # Wrap an application with custom nice priority, CPU quota, or CPU affinity
 $ cgutil --nice 10 --quota 75 --cpus 0-7 fr.handbrake.ghb.desktop
 Installed: /home/mario/.local/share/applications/fr.handbrake.ghb.desktop
 Exec=/usr/local/bin/cgrun --nice 10 --quota 75 --cpus 0-7 -- ghb %f
-
-# Pin a game launcher (e.g. Steam) to specific CCDs and export WINE_CPU_TOPOLOGY
-$ cgutil --cpus 0-5,24-29 steam
-Installed: /home/mario/.local/share/applications/steam.desktop
-Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam %U
-Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam steam://store
-...
 
 # List wrapped .desktop files
 $ cgutil --list
@@ -64,20 +59,10 @@ com.obsproject.Studio.desktop
   Exec=/usr/local/bin/cgrun obs
 fr.handbrake.ghb.desktop
   Exec=/usr/local/bin/cgrun --nice 10 --quota 75 --cpus 0-7 -- ghb %f
-steam.desktop
-  Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam %U
-  Exec=/usr/local/bin/cgrun --cpus 0-5,24-29 -- /usr/bin/steam steam://store
-  ...
 
 # Remove a local .desktop override
-$ cgutil --remove steam
-Removed: /home/mario/.local/share/applications/steam.desktop
-```
-
-Alternatively, to pin individual games rather than the entire Steam client, set the game's **Launch Options** in Steam to use `cgrun` (or CachyMod `taskmod` if you don't need a separate systemd scope):
-
-```text
-cgrun --cpus 0-5,24-29 -- %command%
+$ cgutil --remove fr.handbrake.ghb.desktop
+Removed: /home/mario/.local/share/applications/fr.handbrake.ghb.desktop
 ```
 
 ### Running Commands Directly with `cgrun`
