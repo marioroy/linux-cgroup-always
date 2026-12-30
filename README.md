@@ -13,7 +13,11 @@ This works with { `alacritty`, `deepin-terminal`, `foot`, `kitty`, `konsole`, `m
 * **Contained thread contention:** Those 32 compiler processes split that 50% share among themselves (~1.5% each), while your desktop scope keeps uninterrupted access to its 50% share.
 
 > [!IMPORTANT]
-> **CachyOS Kernel Parameter:** Recent CachyOS kernels default back to `cgroup_mode=concor`, which can cause choppy desktop scrolling under heavy background loads (such as running `primesieve 3e13` while scrolling in Discord). Add `cgroup_mode=max` to your kernel boot parameters for optimal desktop interactivity.
+> **CachyOS Kernel Parameter:** Recent CachyOS kernels default back to `cgroup_mode=concor`, which can cause choppy desktop scrolling under heavy background loads (such as running `primesieve 3e13` while scrolling in Discord). Use `systemd-tmpfiles` to apply `max` for optimal desktop interactivity. Create a configuration file at `/etc/tmpfiles.d/sched-cgroup-mode.conf` or `tweaks.conf`:
+
+```text
+w /sys/kernel/debug/sched/cgroup_mode - - - - max
+```
 
 ## Desktop Applications (`cgrun` & `cgutil`)
 
